@@ -33,8 +33,13 @@ export function mapRequestStatus(value: StatusChoice, formatted?: string): Maint
   return label as MaintenanceStatus;
 }
 
-export function mapHistoryStatus(value?: NewStatusChoice | PreviousStatusChoice, formatted?: string): MaintenanceStatus | undefined {
-  if (value === undefined && !formatted) return undefined;
+export function mapOptionalHistoryStatus(
+  value?: NewStatusChoice | PreviousStatusChoice | null,
+  formatted?: string | null,
+): MaintenanceStatus | null {
+  if (value === null || value === undefined) {
+    if (!formatted) return null;
+  }
   const label = formatted
     ?? (value !== undefined ? Imtcbra_maintenancehistoriesimtcbra_newstatus[value as NewStatusChoice] : undefined)
     ?? (value !== undefined ? Imtcbra_maintenancehistoriesimtcbra_previousstatus[value as PreviousStatusChoice] : undefined);
@@ -43,6 +48,9 @@ export function mapHistoryStatus(value?: NewStatusChoice | PreviousStatusChoice,
   }
   return label as MaintenanceStatus;
 }
+
+/** @deprecated Use mapOptionalHistoryStatus for nullable history fields. */
+export const mapHistoryStatus = mapOptionalHistoryStatus;
 
 export function mapCategories(values: CategoryChoice[], formatted?: string): string[] {
   const labels = values.map((value) => Imtcbra_maintenancerequestsimtcbra_category[value]);

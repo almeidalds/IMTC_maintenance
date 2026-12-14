@@ -27,6 +27,7 @@ export const useMaintenance = () => {
   const photosInFlight = useRef(new Set<string>());
   const initialLoadStarted = useRef(false);
 
+
   const load = useCallback(async (refresh = false) => {
     setLoading(true);
     setLoadError(null);
@@ -58,7 +59,10 @@ export const useMaintenance = () => {
   }, [toast]);
 
   const replace = useCallback((updated: MaintenanceRequest) => {
-    setRequests((current) => current.map((request) => request.id === updated.id ? updated : request));
+    setRequests((current) => current.map((request) => {
+      if (request.id !== updated.id) return request;
+      return updated;
+    }));
   }, []);
 
   const run = async (requestId: string, successMessage: string, operation: () => Promise<MaintenanceRequest>) => {
@@ -67,12 +71,18 @@ export const useMaintenance = () => {
     try {
       const updated = await operation();
       replace(updated);
-      setToast({ kind: 'success', message: successMessage });
+      setToast(updated.detailsState === 'error'
+        ? { kind: 'error', message: updated.detailsError ?? 'A operação foi salva, mas a visualização não pôde ser atualizada.' }
+        : { kind: 'success', message: successMessage });
       return updated;
     } catch (error) {
       if (error instanceof PartialWriteError && error.request) replace(error.request);
       if (error instanceof MaintenanceDataError && error.code === 'conflict') {
-        try { replace(await maintenanceService.refreshRequest(requestId)); } catch { /* Mantém o conflito como mensagem principal. */ }
+        try {
+          replace(await maintenanceService.refreshRequest(requestId));
+        } catch (refreshError) {
+          console.error('[Dataverse]', { operation: 'atualizar após conflito', table: 'Maintenance Requests', step: 'leitura de recuperação', errorCode: refreshError instanceof MaintenanceDataError ? refreshError.code : undefined });
+        }
       }
       setToast({ kind: 'error', message: error instanceof Error ? error.message : 'Operação indisponível.' });
       return undefined;
@@ -89,13 +99,11 @@ export const useMaintenance = () => {
     setRequests((current) => current.map((item) => item.id === id ? { ...item, detailsState: 'loading', detailsError: undefined } : item));
     try {
       const details = await maintenanceService.getDetails(request);
-      setRequests((current) => current.map((item) => item.id === id ? {
-        ...item,
-        activities: details.activities,
-        photos: details.photos,
-        detailsState: 'loaded',
-        detailsError: details.warning,
-      } : item));
+      setRequests((current) => current.map((item) => {
+        if (item.id !== id) return item;
+        const updated = { ...item, activities: details.activities, photos: details.photos, detailsState: 'loaded' as const, detailsError: details.warning };
+        return updated;
+      }));
       if (details.warning) setToast({ kind: 'error', message: details.warning });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Não foi possível carregar os detalhes.';
@@ -106,11 +114,15 @@ export const useMaintenance = () => {
     }
   }, [requests]);
 
-  const loadPhoto = useCallback(async (requestId: string, photoId: string) => {
+  const loadPhoto = useCallback(async (requestId: string, photoId: string, force = false) => {
     if (photosInFlight.current.has(photoId)) return;
     const request = requests.find((item) => item.id === requestId);
     const photo = request?.photos.find((item) => item.id === photoId);
-    if (!photo || photo.url) return;
+    if (!photo || (photo.url && !force)) return;
+    if (!photo.fileStored) {
+      setToast({ kind: 'error', message: 'Arquivo não armazenado.' });
+      return;
+    }
     photosInFlight.current.add(photoId);
     try {
       const url = await maintenanceService.loadEvidenceFile(photoId, photo.fileName);
@@ -158,10 +170,18 @@ export const useMaintenance = () => {
     return run(id, 'Observação registrada no histórico.', () => maintenanceService.addNote(context.request, notes, context.user));
   };
 
-  const addPhoto = (id: string, file: File, type: EvidenceType, description: string) =>
-    run(id, 'Fotografia adicionada.', () => maintenanceService.addPhoto(id, file, type, description));
+  const addPhoto = (id: string, file: File, type: EvidenceType, description: string) => {
+    const context = requestAndUser(id);
+    if (!context || photosInFlight.current.has(id)) return Promise.resolve(undefined);
+    photosInFlight.current.add(id);
+    return maintenanceService.addPhoto(id, file, type, description, context.user).then((updated) => { replace(updated); setToast({ kind: 'success', message: 'Fotografia adicionada.' }); return updated; }).catch((error: unknown) => { setToast({ kind: 'error', message: error instanceof Error ? error.message : 'Falha ao enviar fotografia.' }); return undefined; }).finally(() => photosInFlight.current.delete(id));
+  };
   const removePhoto = (id: string, photoId: string) =>
-    run(id, 'Fotografia removida.', () => maintenanceService.removePhoto(id, photoId));
+    (() => {
+      const context = requestAndUser(id);
+      if (!context) return Promise.resolve(undefined);
+      return run(id, 'Fotografia removida.', () => maintenanceService.removePhoto(id, photoId, context.user));
+    })();
   const linkRelated = (id: string, relatedId: string) => {
     const context = requestAndUser(id);
     if (!context) return Promise.resolve(undefined);

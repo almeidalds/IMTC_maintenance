@@ -15,6 +15,7 @@ export interface PhotoEvidence {
   id: string;
   requestId: string;
   url: string;
+  fileStored?: boolean;
   fileName: string;
   type: EvidenceType;
   description?: string;
@@ -26,8 +27,8 @@ export interface Activity {
   id: string;
   requestId: string;
   type: string;
-  previousStatus?: MaintenanceStatus;
-  newStatus?: MaintenanceStatus;
+  previousStatus: MaintenanceStatus | null;
+  newStatus: MaintenanceStatus | null;
   description: string;
   timestamp: string;
   performedBy: string;

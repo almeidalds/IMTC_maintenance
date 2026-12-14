@@ -9,6 +9,15 @@ import { Modal } from '../ui/Modal';
 import { StatusBadge } from '../ui/StatusBadge';
 import { StatusActionModal, type TransitionPayload } from './StatusActionModal';
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Conteúdo inválido.'));
+    reader.onerror = () => reject(reader.error ?? new Error('Falha ao ler a prévia.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 interface DetailsDrawerProps {
   request: MaintenanceRequest | null;
   allRequests: MaintenanceRequest[];
@@ -25,7 +34,7 @@ interface DetailsDrawerProps {
   onAddPhoto: (id: string, file: File, type: EvidenceType, description: string) => Promise<unknown>;
   onRemovePhoto: (id: string, photoId: string) => Promise<unknown>;
   onLinkRelated: (id: string, relatedId: string) => Promise<unknown>;
-  onLoadPhoto: (requestId: string, photoId: string) => Promise<void>;
+  onLoadPhoto: (requestId: string, photoId: string, force?: boolean) => Promise<void>;
 }
 
 export function DetailsDrawer({ request, allRequests, currentUser, saving, readOnly, photosEnabled, reopenEnabled, onClose, onSelectRelated, onTransition, onAssign, onSaveNotes, onAddPhoto, onRemovePhoto, onLinkRelated, onLoadPhoto }: DetailsDrawerProps) {
@@ -34,21 +43,36 @@ export function DetailsDrawer({ request, allRequests, currentUser, saving, readO
   const [photoType, setPhotoType] = useState<EvidenceType>('Antes da manutenção');
   const [photoDescription, setPhotoDescription] = useState('');
   const [preview, setPreview] = useState<string | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [localPreviews, setLocalPreviews] = useState<string[]>([]);
+  const [uploadStates, setUploadStates] = useState<Record<number, 'pending' | 'uploading' | 'done' | 'failed'>>({});
+  const [imageStates, setImageStates] = useState<Record<string, 'loading' | 'loaded' | 'error'>>({});
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null);
+  const [removingPhotoId, setRemovingPhotoId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => setNotes(''), [request?.id]);
+  useEffect(() => setImageStates({}), [request?.id]);
+  useEffect(() => {
+    let active = true;
+    void Promise.all(selectedFiles.map((file) => blobToDataUrl(file))).then((urls) => { if (active) setLocalPreviews(urls); });
+    return () => { active = false; };
+  }, [selectedFiles]);
   if (!request) return null;
 
   const related = allRequests.filter((item) => request.relatedRequestIds.includes(item.id));
   const possibleRelated = allRequests.filter((item) => item.id !== request.id && item.room === request.room && item.categories.some((category) => request.categories.includes(category)) && item.status !== 'Concluído' && !request.relatedRequestIds.includes(item.id));
 
-  const upload = async (file?: File) => {
-    if (!file) return;
-    const result = await onAddPhoto(request.id, file, photoType, photoDescription);
-    if (result) {
-      setPhotoDescription('');
-      if (fileRef.current) fileRef.current.value = '';
+  const upload = async () => {
+    for (const [index, file] of selectedFiles.entries()) {
+      setUploadStates((current) => ({ ...current, [index]: 'uploading' }));
+      const result = await onAddPhoto(request.id, file, photoType, photoDescription);
+      setUploadStates((current) => ({ ...current, [index]: result ? 'done' : 'failed' }));
+      if (!result) return;
     }
+    setTimeout(() => { setSelectedFiles([]); setUploadStates({}); }, 250);
+    setPhotoDescription('');
+    if (fileRef.current) fileRef.current.value = '';
   };
 
   return createPortal(
@@ -122,21 +146,28 @@ export function DetailsDrawer({ request, allRequests, currentUser, saving, readO
 
             <section>
               <div className="flex items-center justify-between gap-3"><h3 className="section-title">Imagens: </h3><span className="text-xs text-slate-500">{request.photos.length} arquivo{request.photos.length === 1 ? '' : 's'}</span></div>
-              {request.photos.length > 0 ? (
+              {request.detailsState === 'loading' ? (
+                <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">{[0, 1, 2].map((item) => <div key={item} className="aspect-[4/3] animate-pulse rounded-md bg-slate-200" />)}</div>
+              ) : request.photos.length > 0 ? (
                 <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
                   {request.photos.map((photo) => (
                     <div key={photo.id} className="group overflow-hidden rounded-md border border-slate-200 bg-white">
-                      <button onClick={() => photo.url ? setPreview(photo.url) : void onLoadPhoto(request.id, photo.id)} className="flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-slate-100">{photo.url ? <img src={photo.url} alt={photo.description ?? photo.fileName} className="h-full w-full object-cover" /> : <span className="flex flex-col items-center gap-2 text-xs font-semibold text-slate-500"><Camera size={22} />Carregar fotografia</span>}</button>
-                      <div className="p-2"><p className="truncate text-xs font-semibold text-slate-700">{photo.type}</p><p className="mt-0.5 truncate text-xs text-slate-500">{photo.description || photo.fileName}</p><div className="mt-2 flex items-center justify-between"><span className="text-[11px] text-slate-400">{formatDate(photo.createdAt)}</span><button disabled={!photosEnabled} onClick={() => { if (window.confirm('Remover esta fotografia?')) void onRemovePhoto(request.id, photo.id); }} className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-35" aria-label="Excluir fotografia" title="Exclusão de fotografias será implementada em uma etapa posterior"><Trash2 size={14} /></button></div></div>
+                      <button onClick={() => { if (photo.url && imageStates[photo.id] === 'loaded') setPreview(photo.url); else { setImageStates((current) => ({ ...current, [photo.id]: 'loading' })); void onLoadPhoto(request.id, photo.id, imageStates[photo.id] === 'error'); } }} className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-slate-100">
+                        {photo.url && imageStates[photo.id] !== 'error' && <img src={photo.url} alt={photo.description ?? photo.fileName} className={`h-full w-full object-cover ${imageStates[photo.id] === 'loaded' ? '' : 'opacity-0'}`} onLoad={() => { setImageStates((current) => ({ ...current, [photo.id]: 'loaded' })); if (import.meta.env?.DEV) console.debug('[Galeria] fotografia decodificada', { photoId: photo.id }); }} onError={(event) => { setImageStates((current) => ({ ...current, [photo.id]: 'error' })); if (import.meta.env?.DEV) console.debug('[Galeria] erro no elemento img', { photoId: photo.id, src: event.currentTarget.src.startsWith('blob:') ? 'blob-url' : 'other-url' }); }} />}
+                        {photo.url && !imageStates[photo.id] && <span className="absolute inset-0 animate-pulse bg-slate-200" />}
+                        {!photo.fileStored ? <span className="flex flex-col items-center gap-1 px-2 text-center text-xs font-semibold text-slate-500"><Camera size={22} />Arquivo não armazenado.</span> : (imageStates[photo.id] === 'error' || !photo.url) && <span className="flex flex-col items-center gap-1 px-2 text-center text-xs font-semibold text-slate-500"><Camera size={22} />Não foi possível carregar a fotografia<span className="text-[10px] text-sky-700">Tentar novamente</span></span>}
+                      </button>
+                      <div className="p-2"><p className="truncate text-xs font-semibold text-slate-700">{photo.type}</p><p className="mt-0.5 truncate text-xs text-slate-500">{photo.description || photo.fileName}</p><div className="mt-2 flex items-center justify-between"><span className="text-[11px] text-slate-400">{formatDate(photo.createdAt)}</span><button disabled={removingPhotoId !== null} onClick={() => setPendingDelete({ id: photo.id, name: photo.fileName })} className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-35" aria-label="Excluir fotografia" title="Excluir fotografia"><Trash2 size={14} /></button></div></div>
                     </div>
                   ))}
                 </div>
               ) : <div className="mt-3 rounded-md border border-dashed border-slate-300 px-4 py-6 text-center text-sm text-slate-500"><Camera size={22} className="mx-auto mb-2 text-slate-400" />Nenhuma imagem anexada.</div>}
               <div className="mt-3 grid gap-2 rounded-xl border border-[#dfe5e8] bg-[#f7f9fa] p-3 sm:grid-cols-[1fr_1fr_auto]">
-                <select className="field" value={photoType} disabled={!photosEnabled} onChange={(event) => setPhotoType(event.target.value as EvidenceType)}><option>Antes da manutenção</option><option>Durante a manutenção</option><option>Depois da manutenção</option><option>Outros</option></select>
-                <input className="field" value={photoDescription} disabled={!photosEnabled} onChange={(event) => setPhotoDescription(event.target.value)} placeholder="Descrição opcional" />
-                <Button icon={<Upload size={16} />} loading={saving} disabled={!photosEnabled} title="Upload de fotografias será implementado em uma etapa posterior" onClick={() => fileRef.current?.click()}>Adicionar</Button>
-                <input ref={fileRef} type="file" accept="image/*" capture="environment" multiple disabled={!photosEnabled} className="hidden" onChange={(event) => { const files = Array.from(event.target.files ?? []); files.forEach((file) => void upload(file)); }} />
+                <select className="field" value={photoType} onChange={(event) => setPhotoType(event.target.value as EvidenceType)}><option>Antes da manutenção</option><option>Durante a manutenção</option><option>Depois da manutenção</option><option>Outros</option></select>
+                <input className="field" value={photoDescription} onChange={(event) => setPhotoDescription(event.target.value)} placeholder="Descrição opcional" />
+                <Button icon={<Upload size={16} />} loading={Object.values(uploadStates).some((state) => state === 'uploading')} disabled={Object.values(uploadStates).some((state) => state === 'uploading')} onClick={() => selectedFiles.length ? void upload() : fileRef.current?.click()}>{selectedFiles.length ? `Enviar ${selectedFiles.length} foto(s)` : 'Adicionar'}</Button>
+                {selectedFiles.length > 0 && <div className="col-span-full flex flex-wrap gap-2">{selectedFiles.map((file, index) => <div key={`${file.name}-${index}`} className="relative flex items-center gap-2 rounded border bg-white p-2 text-xs"><img src={localPreviews[index]} alt={`Prévia de ${file.name}`} className="h-12 w-12 rounded object-cover" />{uploadStates[index] === 'uploading' && <div className="absolute inset-2 flex flex-col items-center justify-center rounded bg-slate-900/65 text-[10px] font-semibold text-white"><span className="mb-1 h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white" />Enviando fotografia...</div>}<span>{file.name} · {(file.size / 1024 / 1024).toFixed(2)} MB · {uploadStates[index] === 'done' ? 'Concluída' : uploadStates[index] === 'failed' ? 'Falhou' : 'Aguardando'}</span>{uploadStates[index] !== 'uploading' && <button onClick={() => setSelectedFiles((items) => items.filter((_, itemIndex) => itemIndex !== index))} aria-label="Remover da seleção">×</button>}</div>)}</div>}
+                <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" multiple className="hidden" onChange={(event) => setSelectedFiles((current) => [...current, ...Array.from(event.target.files ?? [])])} />
               </div>
             </section>
 
@@ -146,7 +177,7 @@ export function DetailsDrawer({ request, allRequests, currentUser, saving, readO
               {request.detailsError && <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{request.detailsError}</p>}
               <ol className="mt-4 space-y-0">
                 {[...request.activities].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).map((event, index) => (
-                  <li key={event.id} className="relative flex gap-3 pb-5"><span className="relative z-10 mt-1 h-3 w-3 shrink-0 rounded-full border-2 border-brand bg-white" />{index < request.activities.length - 1 && <span className="absolute left-[5px] top-4 h-full w-px bg-slate-200" />}<div className="min-w-0"><p className="text-sm font-semibold text-slate-800">{event.type}</p><p className="mt-0.5 text-sm text-slate-600">{event.description}</p><p className="mt-1 text-xs text-slate-400">{formatDate(event.timestamp, true)} · {event.performedBy}</p></div></li>
+                  <li key={event.id} className="relative flex gap-3 pb-5"><span className="relative z-10 mt-1 h-3 w-3 shrink-0 rounded-full border-2 border-brand bg-white" />{index < request.activities.length - 1 && <span className="absolute left-[5px] top-4 h-full w-px bg-slate-200" />}<div className="min-w-0"><p className="text-sm font-semibold text-slate-800">{event.type}</p><p className="mt-0.5 text-sm text-slate-600">{event.description || 'Sem descrição'}</p>{(event.previousStatus || event.newStatus) && <p className="mt-1 text-xs font-medium text-slate-500">{event.previousStatus && event.newStatus ? `${event.previousStatus} → ${event.newStatus}` : event.newStatus ?? event.previousStatus}</p>}<p className="mt-1 text-xs text-slate-400">{formatDate(event.timestamp, true)} · {event.performedBy || 'Responsável não informado'}</p></div></li>
                 ))}
               </ol>
             </section>
@@ -164,6 +195,7 @@ export function DetailsDrawer({ request, allRequests, currentUser, saving, readO
       </aside>
 
       <StatusActionModal request={request} currentUser={currentUser} targetStatus={targetStatus ?? 'Novo'} open={targetStatus !== null} saving={saving} onClose={() => setTargetStatus(null)} onConfirm={(payload) => onTransition(request.id, targetStatus!, payload)} />
+      <Modal open={!!pendingDelete} title="Excluir fotografia?" description="Esta fotografia será removida permanentemente do chamado. Esta ação não poderá ser desfeita." onClose={() => { if (!removingPhotoId) setPendingDelete(null); }} footer={<><Button size="sm" disabled={!!removingPhotoId} onClick={() => setPendingDelete(null)}>Cancelar</Button><Button size="sm" variant="danger" loading={!!removingPhotoId} disabled={!pendingDelete} onClick={async () => { if (!pendingDelete) return; setRemovingPhotoId(pendingDelete.id); const result = await onRemovePhoto(request.id, pendingDelete.id); setRemovingPhotoId(null); if (result) setPendingDelete(null); }}>Excluir fotografia</Button></>}><p className="text-sm text-slate-600">{pendingDelete?.name}</p></Modal>
       <Modal open={!!preview} title="Fotografia da manutenção" onClose={() => setPreview(null)}><img src={preview ?? ''} alt="Fotografia ampliada" className="max-h-[65vh] w-full rounded-md object-contain" /></Modal>
     </>,
     document.body,

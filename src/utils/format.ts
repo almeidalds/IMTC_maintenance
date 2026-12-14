@@ -2,6 +2,7 @@ import type { MaintenanceRequest } from '../types';
 
 export const formatDate = (value?: string, withTime = false) => {
   if (!value) return '—';
+  if (Number.isNaN(new Date(value).getTime())) return '—';
   return new Intl.DateTimeFormat('pt-BR', {
     timeZone: 'America/Sao_Paulo',
     day: '2-digit',

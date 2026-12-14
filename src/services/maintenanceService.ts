@@ -10,7 +10,7 @@ import { Imtcbra_maintenancehistoriesService } from '../generated/services/Imtcb
 import { Imtcbra_maintenancerequestsService } from '../generated/services/Imtcbra_maintenancerequestsService';
 import { SystemusersService } from '../generated/services/SystemusersService';
 import type { Activity, EvidenceType, MaintenanceRequest, MaintenanceStatus, PhotoEvidence, User } from '../types';
-import { activityTypeChoice, evidenceTypeChoice, historyNewStatusChoice, historyPreviousStatusChoice, mapActivityType, mapCategories, mapEvidenceType, mapHistoryStatus, mapRequestSource, mapRequestStatus, requestStatusChoice } from './dataverseMappings';
+import { activityTypeChoice, evidenceTypeChoice, historyNewStatusChoice, historyPreviousStatusChoice, mapActivityType, mapCategories, mapEvidenceType, mapOptionalHistoryStatus, mapRequestSource, mapRequestStatus, requestStatusChoice } from './dataverseMappings';
 
 export type MaintenanceErrorCode = 'authentication' | 'permission' | 'connection' | 'mapping' | 'readonly' | 'validation' | 'conflict' | 'notfound' | 'partial';
 
@@ -36,10 +36,14 @@ type RequestRow = Omit<Imtcbra_maintenancerequests, 'imtcbra_assignedto' | 'imtc
   imtcbra_relatedrequest?: Pick<Imtcbra_maintenancerequests, 'imtcbra_maintenancerequestid'>;
   imtcbra_RelatedRequest?: Pick<Imtcbra_maintenancerequests, 'imtcbra_maintenancerequestid'>;
 };
-type HistoryRow = Omit<Imtcbra_maintenancehistories, 'imtcbra_performedby'> & {
-  imtcbra_performedby?: DataverseUserRef;
-  imtcbra_PerformedBy?: DataverseUserRef;
-  imtcbra_performedbyname?: string;
+type HistoryRow = Omit<Imtcbra_maintenancehistories, 'imtcbra_performedby' | 'imtcbra_previousstatus' | 'imtcbra_newstatus'> & {
+  imtcbra_performedby?: DataverseUserRef | null;
+  imtcbra_PerformedBy?: DataverseUserRef | null;
+  imtcbra_performedbyname?: string | null;
+  imtcbra_previousstatus?: Imtcbra_maintenancehistories['imtcbra_previousstatus'] | null;
+  imtcbra_newstatus?: Imtcbra_maintenancehistories['imtcbra_newstatus'] | null;
+  imtcbra_previousstatusname?: string | null;
+  imtcbra_newstatusname?: string | null;
 };
 type EvidenceRow = Omit<Imtcbra_maintenanceevidences, 'createdby'> & { createdby?: DataverseUserRef; createdbyname?: string };
 type RequestUpdate = Partial<Omit<Imtcbra_maintenancerequestsBase, 'imtcbra_maintenancerequestid'>>;
@@ -101,6 +105,17 @@ function operationError(error: unknown, fallback: string): MaintenanceDataError 
   return new MaintenanceDataError('connection', fallback, { cause: error });
 }
 
+function logDataverseIssue(operation: string, table: string, step: string, error: unknown, result?: unknown): void {
+  const code = errorStatus(error);
+  console.error('[Dataverse]', {
+    operation,
+    table,
+    step,
+    errorCode: code,
+    result: result === undefined ? undefined : typeof result === 'object' && result !== null ? 'returned' : String(result),
+  });
+}
+
 function requireResult<T>(result: IOperationResult<T>, fallback: string): T {
   if (!result.success) throw operationError(result.error, fallback);
   return result.data;
@@ -156,15 +171,27 @@ function mapRequest(row: RequestRow): MaintenanceRequest {
 
 function mapActivity(row: HistoryRow, request: MaintenanceRequest): Activity {
   const performed = row.imtcbra_performedby ?? row.imtcbra_PerformedBy;
+  let previousStatus: MaintenanceStatus | null = null;
+  let newStatus: MaintenanceStatus | null = null;
+  try {
+    previousStatus = mapOptionalHistoryStatus(row.imtcbra_previousstatus, row.imtcbra_previousstatusname);
+  } catch (error) {
+    logDataverseIssue('carregar histórico', 'Maintenance History', 'mapeamento de Previous Status', error);
+  }
+  try {
+    newStatus = mapOptionalHistoryStatus(row.imtcbra_newstatus, row.imtcbra_newstatusname);
+  } catch (error) {
+    logDataverseIssue('carregar histórico', 'Maintenance History', 'mapeamento de New Status', error);
+  }
   return {
     id: row.imtcbra_maintenancehistoryid,
     requestId: request.id,
     type: mapActivityType(row.imtcbra_activitytype, row.imtcbra_activitytypename),
-    previousStatus: mapHistoryStatus(row.imtcbra_previousstatus, row.imtcbra_previousstatusname),
-    newStatus: mapHistoryStatus(row.imtcbra_newstatus, row.imtcbra_newstatusname),
-    description: row.imtcbra_description ?? row.imtcbra_activityname,
+    previousStatus,
+    newStatus,
+    description: row.imtcbra_description ?? row.imtcbra_activityname ?? 'Sem descrição',
     timestamp: row.createdon ?? '',
-    performedBy: performed?.fullname ?? row.imtcbra_performedbyname ?? (request.source === 'Google Forms' ? 'Registro automático (Power Automate)' : 'Registro automático'),
+    performedBy: performed?.fullname ?? row.imtcbra_performedbyname ?? (request.source === 'Google Forms' || row.imtcbra_activitytype === 583150000 ? 'Sistema — Power Automate' : 'Responsável não informado'),
   };
 }
 
@@ -172,6 +199,7 @@ function mapEvidence(row: EvidenceRow, requestId: string): PhotoEvidence {
   return {
     id: row.imtcbra_maintenanceevidenceid, requestId, url: '',
     fileName: row.imtcbra_photograph_name ?? row.imtcbra_evidencename,
+    fileStored: Boolean(row.imtcbra_photograph_name),
     type: mapEvidenceType(row.imtcbra_evidencetype, row.imtcbra_evidencetypename),
     description: row.imtcbra_description, createdAt: row.createdon ?? '',
     createdBy: row.createdby?.fullname ?? row.createdbyname ?? 'Registro automático',
@@ -240,11 +268,68 @@ async function getDetails(request: MaintenanceRequest): Promise<RequestDetails> 
   const warnings: string[] = [];
   if (historyResult.status === 'rejected') warnings.push('Histórico indisponível.');
   if (evidenceResult.status === 'rejected') warnings.push('Evidências indisponíveis.');
+  const activityWarnings: string[] = [];
+  const activities = historyResult.status === 'fulfilled' ? historyResult.value.flatMap((row) => {
+    try {
+      return [mapActivity(row, request)];
+    } catch (error) {
+      activityWarnings.push('Uma atividade do histórico não pôde ser interpretada.');
+      logDataverseIssue('carregar histórico', 'Maintenance History', 'mapeamento de atividade', error);
+      return [];
+    }
+  }) : [];
+  const photos = evidenceResult.status === 'fulfilled' ? evidenceResult.value.map((row) => mapEvidence(row, request.id)) : [];
+  const downloads = await Promise.allSettled(photos.filter((photo) => photo.fileStored).map(async (photo) => ({ id: photo.id, url: await downloadEvidenceFile(photo.id, photo.fileName) })));
+  const urls = new Map(downloads.flatMap((result) => result.status === 'fulfilled' ? [[result.value.id, result.value.url] as const] : []));
+  const downloadWarnings = downloads.some((result) => result.status === 'rejected') ? ['Uma fotografia não pôde ser carregada.'] : [];
   return {
-    activities: historyResult.status === 'fulfilled' ? historyResult.value.map((row) => mapActivity(row, request)) : [],
-    photos: evidenceResult.status === 'fulfilled' ? evidenceResult.value.map((row) => mapEvidence(row, request.id)) : [],
-    warning: warnings.length ? warnings.join(' ') : undefined,
+    activities,
+    photos: photos.map((photo) => ({ ...photo, url: urls.get(photo.id) ?? '' })),
+    warning: [...warnings, ...activityWarnings, ...downloadWarnings].length ? [...warnings, ...activityWarnings, ...downloadWarnings].join(' ') : undefined,
   };
+}
+
+async function downloadEvidenceFile(evidenceId: string, fileName: string): Promise<string> {
+  const result = await Imtcbra_maintenanceevidencesService.downloadFile(evidenceId, 'imtcbra_photograph');
+  const payload = requireResult(result, 'Não foi possível baixar a fotografia.');
+  const raw = normalizeFileBytes(payload);
+  const detectedMime = detectImageMime(raw) ?? mimeType(result.fileName ?? fileName);
+  const signatureValid = Boolean(detectImageMime(raw));
+  if (import.meta.env?.DEV) console.debug('[Dataverse] download de fotografia', { evidenceId, runtimeType: Object.prototype.toString.call(payload), bytes: raw.byteLength, mimeType: detectedMime, signatureValid });
+  if (!raw.byteLength || !signatureValid) throw new MaintenanceDataError('mapping', 'O conteúdo retornado para esta fotografia é inválido ou está vazio.');
+  const blob = new Blob([raw.buffer as ArrayBuffer], { type: detectedMime });
+  if (import.meta.env?.DEV) console.debug('[Dataverse] Blob de fotografia criado', { evidenceId, size: blob.size, type: blob.type });
+  return blobToDataUrl(blob);
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Conteúdo inválido.'));
+    reader.onerror = () => reject(reader.error ?? new Error('Falha ao ler o conteúdo da fotografia.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function normalizeFileBytes(payload: unknown): Uint8Array {
+  const value = payload && typeof payload === 'object' && 'data' in payload ? (payload as { data: unknown }).data : payload;
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (Array.isArray(value)) return Uint8Array.from(value as number[]);
+  if (typeof value === 'string') {
+    const normalized = value.replace(/^data:[^;]+;base64,/, '');
+    const binary = atob(normalized);
+    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  }
+  throw new MaintenanceDataError('mapping', 'O Dataverse retornou um formato de arquivo não suportado.');
+}
+
+function detectImageMime(bytes: Uint8Array): string | undefined {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png';
+  if (bytes.length >= 12 && String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP') return 'image/webp';
+  return undefined;
 }
 
 async function hydrate(id: string): Promise<MaintenanceRequest> {
@@ -281,7 +366,8 @@ async function refreshAfterWrite(id: string, previous: MaintenanceRequest): Prom
       detailsState: 'loaded',
       detailsError: details.warning,
     };
-  } catch {
+  } catch (error) {
+    logDataverseIssue('atualizar interface após gravação', 'Maintenance History/Evidences', 'leitura dos detalhes', error);
     // A solicitação principal já foi relida com sucesso. Uma falha de permissão,
     // mapeamento ou conexão nos dados auxiliares não deve desfazer a atualização
     // visual do status, dos indicadores e dos cards.
@@ -320,16 +406,32 @@ async function createHistoryEntry(input: HistoryInput): Promise<void> {
   if (input.newStatus) record.imtcbra_newstatus = historyNewStatusChoice(input.newStatus);
   if (input.previousAssigneeId) record['imtcbra_PreviousAssignedTo@odata.bind'] = userBind(input.previousAssigneeId);
   if (input.newAssigneeId) record['imtcbra_NewAssignedTo@odata.bind'] = userBind(input.newAssigneeId);
-  requireResult(await Imtcbra_maintenancehistoriesService.create(record), 'A solicitação foi atualizada, mas não foi possível registrar o histórico.');
+  const result = await Imtcbra_maintenancehistoriesService.create(record);
+  const created = requireResult(result, 'A solicitação foi atualizada, mas não foi possível registrar o histórico.');
+  if (!created?.imtcbra_maintenancehistoryid) {
+    logDataverseIssue('criar histórico', 'Maintenance History', 'confirmação do registro criado', result);
+    throw new MaintenanceDataError('partial', 'O Dataverse não confirmou o identificador do registro de histórico criado.');
+  }
 }
 
 async function updateAndRecord(current: MaintenanceRequest, fields: RequestUpdate, history: HistoryInput): Promise<MaintenanceRequest> {
-  requireResult(await Imtcbra_maintenancerequestsService.update(cleanGuid(current.id), fields), 'Não foi possível atualizar a solicitação no Dataverse.');
+  const updateResult = await Imtcbra_maintenancerequestsService.update(cleanGuid(current.id), fields);
+  try {
+    requireResult(updateResult, 'Não foi possível atualizar a solicitação no Dataverse.');
+  } catch (error) {
+    logDataverseIssue(history.activity, 'Maintenance Requests', 'gravação da solicitação', error, updateResult);
+    throw error;
+  }
   try {
     await createHistoryEntry(history);
   } catch (error) {
+    logDataverseIssue(history.activity, 'Maintenance History', 'gravação do histórico após atualização', error);
     let actual: MaintenanceRequest | undefined;
-    try { actual = await hydrate(current.id); } catch { /* A inconsistência continua sendo a mensagem prioritária. */ }
+    try {
+      actual = await hydrate(current.id);
+    } catch (reloadError) {
+      logDataverseIssue(history.activity, 'Maintenance Requests/Maintenance History', 'recarga após falha parcial', reloadError);
+    }
     throw new PartialWriteError('A solicitação foi atualizada, mas o histórico não foi registrado. Os dados reais foram recarregados; não repita a operação. Encaminhe a inconsistência para revisão.', actual, { cause: error });
   }
   return refreshAfterWrite(current.id, current);
@@ -368,10 +470,13 @@ async function transition(expected: MaintenanceRequest, status: MaintenanceStatu
 
   if (current.status === 'Pendente' && status === 'Em atendimento') {
     const previousReason = current.pendingReason?.trim() || 'Motivo da pendência não informado.';
-    requireResult(
-      await Imtcbra_maintenancerequestsService.update(cleanGuid(current.id), { imtcbra_requeststatus: requestStatusChoice(status) }),
-      'Não foi possível retomar o atendimento no Dataverse.',
-    );
+    const resumeResult = await Imtcbra_maintenancerequestsService.update(cleanGuid(current.id), { imtcbra_requeststatus: requestStatusChoice(status) });
+    try {
+      requireResult(resumeResult, 'Não foi possível retomar o atendimento no Dataverse.');
+    } catch (error) {
+      logDataverseIssue('Atendimento retomado', 'Maintenance Requests', 'gravação da retomada', error, resumeResult);
+      throw error;
+    }
     try {
       await createHistoryEntry({
         requestId: current.id, activity: 'Atendimento retomado',
@@ -380,18 +485,25 @@ async function transition(expected: MaintenanceRequest, status: MaintenanceStatu
       });
     } catch (error) {
       let actual: MaintenanceRequest | undefined;
-      try { actual = await hydrate(current.id); } catch { /* A inconsistência continua sendo a mensagem prioritária. */ }
+      try {
+        actual = await hydrate(current.id);
+      } catch (reloadError) {
+        logDataverseIssue('Atendimento retomado', 'Maintenance Requests/Maintenance History', 'recarga após falha parcial', reloadError);
+      }
       throw new PartialWriteError('O atendimento foi retomado, mas o histórico não foi registrado. O motivo da pendência foi preservado; não repita a operação e encaminhe a inconsistência para revisão.', actual, { cause: error });
     }
     try {
       const clearPendingReason = { imtcbra_pendingreason: null } as unknown as RequestUpdate;
-      requireResult(
-        await Imtcbra_maintenancerequestsService.update(cleanGuid(current.id), clearPendingReason),
-        'O atendimento e o histórico foram atualizados, mas o motivo anterior não pôde ser limpo.',
-      );
+      const clearResult = await Imtcbra_maintenancerequestsService.update(cleanGuid(current.id), clearPendingReason);
+      requireResult(clearResult, 'O atendimento e o histórico foram atualizados, mas o motivo anterior não pôde ser limpo.');
     } catch (error) {
+      logDataverseIssue('Atendimento retomado', 'Maintenance Requests', 'limpeza do motivo da pendência', error);
       let actual: MaintenanceRequest | undefined;
-      try { actual = await hydrate(current.id); } catch { /* A inconsistência continua sendo a mensagem prioritária. */ }
+      try {
+        actual = await hydrate(current.id);
+      } catch (reloadError) {
+        logDataverseIssue('Atendimento retomado', 'Maintenance Requests/Maintenance History', 'recarga após falha parcial', reloadError);
+      }
       throw new PartialWriteError('O atendimento foi retomado e o histórico foi registrado, mas o campo de pendência não foi limpo. Os dados foram recarregados para revisão.', actual, { cause: error });
     }
     return refreshAfterWrite(current.id, current);
@@ -490,11 +602,57 @@ export const maintenanceService = {
   addNote,
   linkRelated,
   async loadEvidenceFile(evidenceId: string, fileName: string): Promise<string> {
-    const result = await Imtcbra_maintenanceevidencesService.downloadFile(evidenceId, 'imtcbra_photograph');
-    const bytes = requireResult(result, 'Não foi possível baixar a fotografia.');
-    return URL.createObjectURL(new Blob([Uint8Array.from(bytes).buffer], { type: mimeType(result.fileName ?? fileName) }));
+    return downloadEvidenceFile(evidenceId, fileName);
   },
   async reopenRequest(): Promise<MaintenanceRequest> { throw new MaintenanceDataError('permission', 'A reabertura exige validação administrativa confiável no Dataverse e permanece desabilitada.'); },
-  async addPhoto(_id: string, _file: File, _type: EvidenceType, _description: string): Promise<MaintenanceRequest> { throw readonlyPhotoError(); },
-  async removePhoto(_id: string, _photoId: string): Promise<MaintenanceRequest> { throw readonlyPhotoError(); },
+  async addPhoto(id: string, file: File, type: EvidenceType, description: string, actor: User): Promise<MaintenanceRequest> {
+    if (!file.size || file.size > 10 * 1024 * 1024) throw new MaintenanceDataError('validation', 'A fotografia deve ter conteudo e nao pode exceder 10 MB.');
+    const signature = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+    const valid = (file.type === 'image/jpeg' && signature[0] === 0xff && signature[1] === 0xd8)
+      || (file.type === 'image/png' && signature[0] === 0x89 && signature[1] === 0x50 && signature[2] === 0x4e && signature[3] === 0x47)
+      || (file.type === 'image/webp' && String.fromCharCode(...signature.slice(8, 12)) === 'WEBP');
+    if (!valid) throw new MaintenanceDataError('validation', 'Formato invalido. Selecione uma imagem JPG, PNG ou WEBP valida.');
+    const createdResult = await Imtcbra_maintenanceevidencesService.create({
+      imtcbra_evidencename: file.name,
+      'imtcbra_MaintenanceRequest@odata.bind': requestBind(id),
+      imtcbra_evidencetype: evidenceTypeChoice(type),
+      ...(description.trim() ? { imtcbra_description: description.trim() } : {}),
+      statecode: 0,
+    });
+    const created = requireResult(createdResult, 'Nao foi possivel criar a evidencia no Dataverse. Verifique Create e Append.');
+    const evidenceId = created?.imtcbra_maintenanceevidenceid;
+    if (!evidenceId) throw new MaintenanceDataError('partial', 'Evidencia criada sem GUID retornado; intervencao administrativa necessaria.');
+    let uploadResult;
+    try {
+      uploadResult = await Imtcbra_maintenanceevidencesService.upload(cleanGuid(evidenceId), 'imtcbra_photograph', file, file.name);
+      requireResult(uploadResult, 'Registro criado, mas o envio do arquivo falhou.');
+    } catch (error) {
+      logDataverseIssue('enviar fotografia', 'Maintenance Evidences', `upload da evidencia ${cleanGuid(evidenceId)}`, error, uploadResult);
+      throw new MaintenanceDataError('partial', `Evidencia ${cleanGuid(evidenceId)} criada, arquivo nao enviado. Preserve o GUID para recuperacao sem duplicar.`, { cause: error });
+    }
+    try {
+      await createHistoryEntry({ requestId: id, activity: 'Fotografia adicionada', description: `${file.name} - ${type}${description.trim() ? `: ${description.trim()}` : ''}`, actorId: actor.id });
+    } catch (error) {
+      throw new MaintenanceDataError('partial', `Fotografia armazenada na evidencia ${cleanGuid(evidenceId)}, mas historico nao registrado. Nao repita o upload.`, { cause: error });
+    }
+    const request = await refreshRequest(id);
+    const details = await getDetails(request);
+    return { ...request, ...details, detailsState: 'loaded', detailsError: details.warning };
+  },
+  async removePhoto(id: string, photoId: string, actor: User): Promise<MaintenanceRequest> {
+    const request = await refreshRequest(id);
+    const details = await getDetails(request);
+    const photo = details.photos.find((entry) => cleanGuid(entry.id) === cleanGuid(photoId));
+    if (!photo) throw new MaintenanceDataError('notfound', 'A fotografia não pertence ao chamado selecionado ou já foi removida.');
+    const result = await Imtcbra_maintenanceevidencesService.delete(cleanGuid(photo.id));
+    requireResult(result, 'Não foi possível excluir a fotografia. Verifique o privilégio Delete em Maintenance Evidences.');
+    try {
+      await createHistoryEntry({ requestId: id, activity: 'Fotografia removida', description: `${photo.fileName} — ${photo.type}`, actorId: actor.id });
+    } catch (error) {
+      throw new MaintenanceDataError('partial', 'A fotografia foi excluída, mas o histórico não foi registrado. Não repita a exclusão.', { cause: error });
+    }
+    const updated = await refreshRequest(id);
+    const updatedDetails = await getDetails(updated);
+    return { ...updated, ...updatedDetails, detailsState: 'loaded', detailsError: updatedDetails.warning };
+  },
 };
