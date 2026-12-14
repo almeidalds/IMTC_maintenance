@@ -27,17 +27,17 @@ export function OverviewPage({ requests, onSelect, onOpenRequests }: { requests:
   }, [requests]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3 sm:space-y-6">
       <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
-        <div><p></p><h1 className="page-title">Visão Geral</h1><p className="page-subtitle">Acompanhe e gerencie as solicitações de manutenção do CTM Brasil.</p></div>
-        <div className="filter-surface flex flex-wrap items-end gap-2.5">
+        <div><h1 className="page-title">Visão Geral</h1><p className="page-subtitle">Acompanhe e gerencie as solicitações de manutenção do CTM Brasil.</p></div>
+        <div className="filter-surface grid grid-cols-2 items-end gap-2.5 sm:flex sm:flex-wrap">
           <span className="mb-2 hidden rounded-xl bg-[#E6F8FC] p-2.5 text-[#007DA5] sm:block"><CalendarDays size={18} /></span>
-          <label className="text-xs font-semibold text-slate-500">Data inicial<input type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} className="field mt-1 block w-36" /></label>
-          <label className="text-xs font-semibold text-slate-500">Data final<input type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} className="field mt-1 block w-36" /></label>
+          <label className="min-w-0 text-xs font-semibold text-slate-500">Inicial<input type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} className="field mt-1 block min-w-0 sm:w-36" /></label>
+          <label className="min-w-0 text-xs font-semibold text-slate-500">Final<input type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} className="field mt-1 block min-w-0 sm:w-36" /></label>
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
         <MetricCard label="Novas solicitações" value={count('Novo')} helper="Aguardando início" icon={CircleDot} tone="blue" onClick={() => onOpenRequests({ status: 'Novo' })} />
         <MetricCard label="Em atendimento" value={count('Em atendimento')} helper="Serviços em execução" icon={Wrench} tone="navy" onClick={() => onOpenRequests({ status: 'Em atendimento' })} />
         <MetricCard label="Pendentes" value={count('Pendente')} helper="Aguardando uma condição" icon={Clock3} tone="amber" onClick={() => onOpenRequests({ status: 'Pendente' })} />
@@ -45,14 +45,14 @@ export function OverviewPage({ requests, onSelect, onOpenRequests }: { requests:
       </div>
 
       <section className="panel">
-        <div className="panel-header"><div><h2 className="panel-title">Solicitações recentes</h2><p className="panel-subtitle">Registros mais recentes no período selecionado</p></div><button onClick={() => onOpenRequests()} className="group flex items-center gap-1.5 text-sm font-semibold text-[#007DA5] hover:text-[#005175]">Ver todas <ArrowUpRight size={16} className="transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" /></button></div>
+        <div className="panel-header"><div><h2 className="panel-title">Solicitações</h2><p className="panel-subtitle">Registros mais recentes</p></div><button onClick={() => onOpenRequests()} className="group flex items-center gap-1.5 text-sm font-semibold text-[#007DA5] hover:text-[#005175]">Ver todas <ArrowUpRight size={16} className="transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" /></button></div>
         <div className="hidden md:block"><RequestTable requests={recent} onSelect={onSelect} compact /></div>
-        <div className="p-3 md:hidden"><RequestCards requests={recent} onSelect={onSelect} /></div>
+        <div className="p-2.5 sm:p-3 md:hidden"><RequestCards requests={recent} onSelect={onSelect} /></div>
       </section>
 
       <div className="grid gap-5 lg:grid-cols-[0.9fr_1.1fr]">
-        <section className="panel p-5 lg:p-6">
-          <div><h2 className="panel-title">Solicitações por categoria</h2><p className="panel-subtitle">Distribuição no período</p></div>
+        <section className="panel p-3.5 sm:p-5 lg:p-6">
+          <div><h2 className="panel-title">Categoria</h2></div>
           <div className="mt-5 space-y-4">
             {categories.map(([category, value]) => (
               <button key={category} onClick={() => onOpenRequests({ category })} className="block w-full text-left">
@@ -63,8 +63,8 @@ export function OverviewPage({ requests, onSelect, onOpenRequests }: { requests:
           </div>
         </section>
 
-        <section className="panel p-5 lg:p-6">
-          <div><h2 className="panel-title">Quartos com solicitações abertas</h2></div>
+        <section className="panel p-3.5 sm:p-5 lg:p-6">
+          <div><h2 className="panel-title">Quartos com solicitações</h2></div>
           <div className="mt-3 divide-y divide-slate-100">
             {rooms.map(([room, items]) => (
               <button key={room} onClick={() => onOpenRequests({ room })} className="group -mx-2 flex w-[calc(100%+1rem)] items-center justify-between gap-4 rounded-xl px-2 py-3 text-left transition-colors hover:bg-[#F2FAFC]">

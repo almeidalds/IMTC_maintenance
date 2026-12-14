@@ -10,9 +10,11 @@ import { Imtcbra_maintenancehistoriesService } from '../generated/services/Imtcb
 import { Imtcbra_maintenancerequestsService } from '../generated/services/Imtcbra_maintenancerequestsService';
 import { SystemusersService } from '../generated/services/SystemusersService';
 import type { Activity, EvidenceType, MaintenanceRequest, MaintenanceStatus, PhotoEvidence, User } from '../types';
+import { blobToDataUrl } from '../utils/dataUrl';
 import { activityTypeChoice, evidenceTypeChoice, historyNewStatusChoice, historyPreviousStatusChoice, mapActivityType, mapCategories, mapEvidenceType, mapOptionalHistoryStatus, mapRequestSource, mapRequestStatus, requestStatusChoice } from './dataverseMappings';
+import { IdentityResolutionError, resolveDataverseIdentity, type PowerAppsIdentityContext } from './userIdentity';
 
-export type MaintenanceErrorCode = 'authentication' | 'permission' | 'connection' | 'mapping' | 'readonly' | 'validation' | 'conflict' | 'notfound' | 'partial';
+export type MaintenanceErrorCode = 'context-unavailable' | 'user-not-found' | 'user-disabled' | 'identity' | 'permission' | 'connection' | 'mapping' | 'readonly' | 'validation' | 'conflict' | 'notfound' | 'partial';
 
 export class MaintenanceDataError extends Error {
   constructor(public readonly code: MaintenanceErrorCode, message: string, options?: ErrorOptions) {
@@ -98,7 +100,7 @@ function errorStatus(error: unknown): number | undefined {
 
 function operationError(error: unknown, fallback: string): MaintenanceDataError {
   const status = errorStatus(error);
-  if (status === 401) return new MaintenanceDataError('authentication', 'Não foi possível validar a sessão do Power Apps.', { cause: error });
+  if (status === 401) return new MaintenanceDataError('context-unavailable', 'Não foi possível validar a sessão do Power Apps.', { cause: error });
   if (status === 403) return new MaintenanceDataError('permission', 'Seu usuário não possui permissão para realizar esta operação.', { cause: error });
   if (status === 404) return new MaintenanceDataError('notfound', 'A solicitação não foi encontrada no Dataverse.', { cause: error });
   if (status === 409 || status === 412) return new MaintenanceDataError('conflict', 'A solicitação foi alterada por outro usuário. Atualize os dados antes de tentar novamente.', { cause: error });
@@ -297,18 +299,9 @@ async function downloadEvidenceFile(evidenceId: string, fileName: string): Promi
   const signatureValid = Boolean(detectImageMime(raw));
   if (import.meta.env?.DEV) console.debug('[Dataverse] download de fotografia', { evidenceId, runtimeType: Object.prototype.toString.call(payload), bytes: raw.byteLength, mimeType: detectedMime, signatureValid });
   if (!raw.byteLength || !signatureValid) throw new MaintenanceDataError('mapping', 'O conteúdo retornado para esta fotografia é inválido ou está vazio.');
-  const blob = new Blob([raw.buffer as ArrayBuffer], { type: detectedMime });
+  const blob = new Blob([raw.slice().buffer as ArrayBuffer], { type: detectedMime });
   if (import.meta.env?.DEV) console.debug('[Dataverse] Blob de fotografia criado', { evidenceId, size: blob.size, type: blob.type });
   return blobToDataUrl(blob);
-}
-
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Conteúdo inválido.'));
-    reader.onerror = () => reject(reader.error ?? new Error('Falha ao ler o conteúdo da fotografia.'));
-    reader.readAsDataURL(blob);
-  });
 }
 
 function normalizeFileBytes(payload: unknown): Uint8Array {
@@ -575,22 +568,58 @@ const readonlyPhotoError = () => new MaintenanceDataError('readonly', 'O envio e
 
 export const maintenanceService = {
   async getCurrentUser(): Promise<User> {
-    let context;
+    let context: PowerAppsIdentityContext;
+    let contextTimeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      const timeoutSignal = AbortSignal.timeout(10000);
-      const timeout = new Promise<never>((_, reject) => timeoutSignal.addEventListener('abort', () => reject(new Error('O host do Power Apps não respondeu à solicitação de contexto.')), { once: true }));
-      context = await Promise.race([getContext(), timeout]);
+      const timeout = new Promise<never>((_, reject) => {
+        contextTimeout = setTimeout(() => reject(new Error('O host do Power Apps não respondeu à solicitação de contexto.')), 10000);
+      });
+      context = await Promise.race([getContext(), timeout]) as PowerAppsIdentityContext;
     } catch (error) {
-      throw new MaintenanceDataError('authentication', 'Abra o aplicativo pelo Microsoft Power Apps para validar sua identidade.', { cause: error });
+      throw new MaintenanceDataError('context-unavailable', 'O contexto de autenticação não está disponível. Abra o aplicativo pelo Microsoft Power Apps e tente novamente.', { cause: error });
+    } finally {
+      if (contextTimeout !== undefined) clearTimeout(contextTimeout);
     }
-    const systemUserId = context.user.systemUserId?.trim();
-    if (!systemUserId) throw new MaintenanceDataError('authentication', 'O Power Apps não forneceu o identificador Dataverse do usuário conectado.');
-    const result = await SystemusersService.get(systemUserId, { select: ['systemuserid', 'fullname', 'internalemailaddress', 'azureactivedirectoryobjectid', 'isdisabled'] });
-    const row = requireResult<Systemusers>(result, 'Não foi possível consultar o usuário conectado.');
-    if (row.isdisabled) throw new MaintenanceDataError('permission', 'O usuário conectado está desabilitado no Dataverse.');
-    const name = row.fullname?.trim() || context.user.fullName?.trim();
-    if (!name) throw new MaintenanceDataError('authentication', 'O nome do usuário conectado não está disponível.');
-    return { id: row.systemuserid, name, email: row.internalemailaddress || context.user.userPrincipalName, directoryObjectId: row.azureactivedirectoryobjectid || context.user.objectId, role: 'maintenance' };
+    try {
+      const resolved = await resolveDataverseIdentity(context, {
+        async retrieveBySystemUserId(systemUserId) {
+          const result = await SystemusersService.get<Systemusers>(systemUserId, { select: ['systemuserid', 'fullname', 'internalemailaddress', 'azureactivedirectoryobjectid', 'isdisabled'] });
+          if (!result.success) {
+            if (errorStatus(result.error) === 404) return null;
+            throw operationError(result.error, 'Não foi possível consultar o usuário conectado no Dataverse.');
+          }
+          return result.data;
+        },
+        async findByDirectoryObjectId(objectId) {
+          const result = await SystemusersService.getAll<Systemusers>({
+            select: ['systemuserid', 'fullname', 'internalemailaddress', 'azureactivedirectoryobjectid', 'isdisabled'],
+            filter: `azureactivedirectoryobjectid eq ${objectId}`,
+            top: 2,
+          });
+          return requireResult(result, 'Não foi possível localizar o usuário conectado no Dataverse.');
+        },
+      });
+      const name = resolved.row.fullname?.trim() || context.user?.fullName?.trim();
+      if (!name) throw new MaintenanceDataError('identity', 'O nome do usuário conectado não está disponível no contexto nem no Dataverse.');
+      return {
+        id: resolved.row.systemuserid,
+        name,
+        email: resolved.row.internalemailaddress || context.user?.userPrincipalName,
+        directoryObjectId: resolved.row.azureactivedirectoryobjectid || context.user?.objectId,
+        platform: resolved.platform,
+        role: 'maintenance',
+      };
+    } catch (error) {
+      if (!(error instanceof IdentityResolutionError)) throw error;
+      const code: MaintenanceErrorCode = error.code === 'context-unavailable'
+        ? 'context-unavailable'
+        : error.code === 'user-not-found'
+          ? 'user-not-found'
+          : error.code === 'user-disabled'
+            ? 'user-disabled'
+            : 'identity';
+      throw new MaintenanceDataError(code, error.message, { cause: error });
+    }
   },
   list,
   refresh: list,
@@ -605,15 +634,15 @@ export const maintenanceService = {
     return downloadEvidenceFile(evidenceId, fileName);
   },
   async reopenRequest(): Promise<MaintenanceRequest> { throw new MaintenanceDataError('permission', 'A reabertura exige validação administrativa confiável no Dataverse e permanece desabilitada.'); },
-  async addPhoto(id: string, file: File, type: EvidenceType, description: string, actor: User): Promise<MaintenanceRequest> {
-    if (!file.size || file.size > 10 * 1024 * 1024) throw new MaintenanceDataError('validation', 'A fotografia deve ter conteudo e nao pode exceder 10 MB.');
+  async addPhoto(id: string, file: Blob, fileName: string, type: EvidenceType, description: string, actor: User): Promise<MaintenanceRequest> {
+    if (!(file instanceof Blob) || !file.size || file.size > 10 * 1024 * 1024) throw new MaintenanceDataError('validation', 'A fotografia deve ter conteúdo e não pode exceder 10 MB.');
     const signature = new Uint8Array(await file.slice(0, 12).arrayBuffer());
     const valid = (file.type === 'image/jpeg' && signature[0] === 0xff && signature[1] === 0xd8)
       || (file.type === 'image/png' && signature[0] === 0x89 && signature[1] === 0x50 && signature[2] === 0x4e && signature[3] === 0x47)
       || (file.type === 'image/webp' && String.fromCharCode(...signature.slice(8, 12)) === 'WEBP');
     if (!valid) throw new MaintenanceDataError('validation', 'Formato invalido. Selecione uma imagem JPG, PNG ou WEBP valida.');
     const createdResult = await Imtcbra_maintenanceevidencesService.create({
-      imtcbra_evidencename: file.name,
+      imtcbra_evidencename: fileName,
       'imtcbra_MaintenanceRequest@odata.bind': requestBind(id),
       imtcbra_evidencetype: evidenceTypeChoice(type),
       ...(description.trim() ? { imtcbra_description: description.trim() } : {}),
@@ -624,14 +653,16 @@ export const maintenanceService = {
     if (!evidenceId) throw new MaintenanceDataError('partial', 'Evidencia criada sem GUID retornado; intervencao administrativa necessaria.');
     let uploadResult;
     try {
-      uploadResult = await Imtcbra_maintenanceevidencesService.upload(cleanGuid(evidenceId), 'imtcbra_photograph', file, file.name);
+      // O serviço gerado tipa o argumento como File, mas usa apenas Blob.arrayBuffer().
+      // O nome é enviado separadamente para manter compatibilidade com WebViews que retornam Blob.
+      uploadResult = await Imtcbra_maintenanceevidencesService.upload(cleanGuid(evidenceId), 'imtcbra_photograph', file as File, fileName);
       requireResult(uploadResult, 'Registro criado, mas o envio do arquivo falhou.');
     } catch (error) {
       logDataverseIssue('enviar fotografia', 'Maintenance Evidences', `upload da evidencia ${cleanGuid(evidenceId)}`, error, uploadResult);
       throw new MaintenanceDataError('partial', `Evidencia ${cleanGuid(evidenceId)} criada, arquivo nao enviado. Preserve o GUID para recuperacao sem duplicar.`, { cause: error });
     }
     try {
-      await createHistoryEntry({ requestId: id, activity: 'Fotografia adicionada', description: `${file.name} - ${type}${description.trim() ? `: ${description.trim()}` : ''}`, actorId: actor.id });
+      await createHistoryEntry({ requestId: id, activity: 'Fotografia adicionada', description: `${fileName} - ${type}${description.trim() ? `: ${description.trim()}` : ''}`, actorId: actor.id });
     } catch (error) {
       throw new MaintenanceDataError('partial', `Fotografia armazenada na evidencia ${cleanGuid(evidenceId)}, mas historico nao registrado. Nao repita o upload.`, { cause: error });
     }

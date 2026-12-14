@@ -17,8 +17,8 @@ A identidade institucional e o acesso aos dados dependem do contexto oficial do 
 
 - `Maintenance Requests`: leitura e atualização operacional das solicitações.
 - `Maintenance History`: registro imutável das atividades realizadas no aplicativo.
-- `Maintenance Evidences`: consulta e download sob demanda das fotografias existentes.
-- `systemuser`: validação do usuário conectado pelo `systemUserId` fornecido pelo host.
+- `Maintenance Evidences`: consulta, upload, visualização e exclusão das fotografias.
+- `systemuser`: validação do usuário conectado pelo `systemUserId` fornecido pelo host ou, quando ele estiver ausente, consulta exata de `azureactivedirectoryobjectid` com o `objectId` do contexto. Os lookups sempre usam o `systemuserid` validado.
 
 Os campos Choice, nomes lógicos, lookups e Entity Set Names são obtidos dos modelos e serviços gerados em `src/generated`. Esses arquivos não devem ser editados manualmente.
 
@@ -37,6 +37,6 @@ Os campos Choice, nomes lógicos, lookups e Entity Set Names são obtidos dos mo
 - Definir no Dataverse uma fonte confiável de operadores autorizados. Até isso existir, a atribuição a terceiros permanece indisponível.
 - Implementar autorização administrativa no servidor para reabertura e exportação. A presença de um botão ou função local não é tratada como autorização.
 - Proteger os campos originais do formulário com funções de segurança, privilégios de coluna/tabela e validações no Dataverse. A interface envia somente os campos necessários, mas a proteção visual não substitui segurança no servidor.
-- Upload e exclusão de fotografias permanecem fora desta etapa.
+- Homologar a captura e a seleção de fotografias em aparelhos Android e iOS reais no Power Apps Mobile; a validação local não reproduz os WebViews nem as permissões de câmera dos dispositivos.
 
 O aplicativo não publica automaticamente. A validação local confirma apenas tipos e compilação; as operações devem ser homologadas no ambiente Dataverse com usuários e funções de segurança representativos.

@@ -6,6 +6,7 @@ export interface User {
   id: string;
   name: string;
   role: UserRole;
+  platform: 'web' | 'android' | 'ios';
   email?: string;
   directoryObjectId?: string;
   avatarUrl?: string;
@@ -41,7 +42,6 @@ export interface MaintenanceRequest {
   missionaryId: string;
   verifiedEmail: string;
   room: string;
-  floor?: string;
   category: string;
   categories: string[];
   description: string;
@@ -66,7 +66,6 @@ export interface MaintenanceRequest {
 
 export interface RoomSummary {
   room: string;
-  floor?: string;
   open: number;
   inProgress: number;
   pending: number;

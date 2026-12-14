@@ -10,47 +10,75 @@ import type { EvidenceType, MaintenanceRequest, MaintenanceStatus, User } from '
 
 export interface ToastState { kind: 'success' | 'error'; message: string }
 export interface MaintenanceLoadError { code: MaintenanceErrorCode; message: string }
+export type InitializationState =
+  | 'identifying-user'
+  | 'identity-confirmed'
+  | 'loading-data'
+  | 'ready'
+  | 'user-not-found'
+  | 'user-disabled'
+  | 'permission-denied'
+  | 'connection-error'
+  | 'context-unavailable'
+  | 'identity-unconfirmed';
 
 function toLoadError(error: unknown): MaintenanceLoadError {
   if (error instanceof MaintenanceDataError) return { code: error.code, message: error.message };
   return { code: 'connection', message: error instanceof Error ? error.message : 'Não foi possível consultar o Microsoft Dataverse.' };
 }
 
+function initializationErrorState(code: MaintenanceErrorCode): InitializationState {
+  if (code === 'context-unavailable') return 'context-unavailable';
+  if (code === 'user-not-found') return 'user-not-found';
+  if (code === 'user-disabled') return 'user-disabled';
+  if (code === 'permission') return 'permission-denied';
+  if (code === 'connection') return 'connection-error';
+  return 'identity-unconfirmed';
+}
+
 export const useMaintenance = () => {
   const [requests, setRequests] = useState<MaintenanceRequest[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [initializationState, setInitializationState] = useState<InitializationState>('identifying-user');
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<MaintenanceLoadError | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const detailsInFlight = useRef(new Set<string>());
   const photosInFlight = useRef(new Set<string>());
   const initialLoadStarted = useRef(false);
-
+  const initializationInFlight = useRef(false);
 
   const load = useCallback(async (refresh = false) => {
-    setLoading(true);
+    if (initializationInFlight.current) return;
+    initializationInFlight.current = true;
+    setInitializationState('identifying-user');
     setLoadError(null);
+    setCurrentUser(null);
     try {
-      const user = currentUser ?? await maintenanceService.getCurrentUser();
-      const data = refresh ? await maintenanceService.refresh() : await maintenanceService.list();
+      const user = await maintenanceService.getCurrentUser();
       setCurrentUser(user);
+      setInitializationState('identity-confirmed');
+      setInitializationState('loading-data');
+      const data = refresh ? await maintenanceService.refresh() : await maintenanceService.list();
       setRequests(data);
+      setInitializationState('ready');
       if (refresh) setToast({ kind: 'success', message: 'Dados atualizados com sucesso.' });
     } catch (error) {
       const normalized = toLoadError(error);
+      setCurrentUser(null);
       setLoadError(normalized);
-      if (requests.length) setToast({ kind: 'error', message: normalized.message });
+      setInitializationState(initializationErrorState(normalized.code));
+      if (refresh) setToast({ kind: 'error', message: normalized.message });
     } finally {
-      setLoading(false);
+      initializationInFlight.current = false;
     }
-  }, [currentUser, requests.length]);
+  }, []);
 
   useEffect(() => {
     if (initialLoadStarted.current) return;
     initialLoadStarted.current = true;
     void load();
-  }, []);
+  }, [load]);
 
   useEffect(() => {
     if (!toast) return;
@@ -170,11 +198,11 @@ export const useMaintenance = () => {
     return run(id, 'Observação registrada no histórico.', () => maintenanceService.addNote(context.request, notes, context.user));
   };
 
-  const addPhoto = (id: string, file: File, type: EvidenceType, description: string) => {
+  const addPhoto = (id: string, file: Blob, fileName: string, type: EvidenceType, description: string) => {
     const context = requestAndUser(id);
     if (!context || photosInFlight.current.has(id)) return Promise.resolve(undefined);
     photosInFlight.current.add(id);
-    return maintenanceService.addPhoto(id, file, type, description, context.user).then((updated) => { replace(updated); setToast({ kind: 'success', message: 'Fotografia adicionada.' }); return updated; }).catch((error: unknown) => { setToast({ kind: 'error', message: error instanceof Error ? error.message : 'Falha ao enviar fotografia.' }); return undefined; }).finally(() => photosInFlight.current.delete(id));
+    return maintenanceService.addPhoto(id, file, fileName, type, description, context.user).then((updated) => { replace(updated); setToast({ kind: 'success', message: 'Fotografia adicionada.' }); return updated; }).catch((error: unknown) => { setToast({ kind: 'error', message: error instanceof Error ? error.message : 'Falha ao enviar fotografia.' }); return undefined; }).finally(() => photosInFlight.current.delete(id));
   };
   const removePhoto = (id: string, photoId: string) =>
     (() => {
@@ -191,7 +219,8 @@ export const useMaintenance = () => {
   return {
     requests,
     currentUser,
-    loading,
+    loading: initializationState === 'identifying-user' || initializationState === 'identity-confirmed' || initializationState === 'loading-data',
+    initializationState,
     saving,
     loadError,
     toast,
@@ -206,10 +235,10 @@ export const useMaintenance = () => {
     removePhoto,
     linkRelated,
     capabilities: {
-      operations: Boolean(currentUser),
+      operations: Boolean(currentUser) && initializationState === 'ready',
       assignOthers: false,
       reopen: false,
-      photos: false,
+      photos: Boolean(currentUser) && initializationState === 'ready',
       export: false,
     },
   };

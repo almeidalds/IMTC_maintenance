@@ -26,17 +26,6 @@ export const toSaoPauloDateKey = (value?: string) => {
   return part('year') + '-' + part('month') + '-' + part('day');
 };
 
-export const formatDuration = (start?: string, end?: string) => {
-  if (!start || !end) return '—';
-  const difference = new Date(end).getTime() - new Date(start).getTime();
-  if (!Number.isFinite(difference) || difference < 0) return '—';
-  const minutes = Math.round(difference / 60000);
-  if (minutes < 60) return `${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return rest ? `${hours}h ${rest}min` : `${hours}h`;
-};
-
 export const normalize = (value: string) =>
   value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 

@@ -18,7 +18,7 @@ export function Button({ variant = 'secondary', size = 'md', icon, loading, chil
   return (
     <button
       className={`inline-flex items-center justify-center gap-2 rounded-xl border font-semibold transition-[color,background-color,border-color,box-shadow,transform] hover:-translate-y-px disabled:cursor-not-allowed disabled:opacity-55 disabled:hover:translate-y-0 ${
-        size === 'sm' ? 'min-h-8 px-2.5 text-sm' : 'min-h-10 px-3.5 text-sm'
+        size === 'sm' ? 'min-h-8 px-2.5 text-xs sm:min-h-8 sm:text-sm' : 'min-h-9 px-3 text-xs sm:min-h-10 sm:px-3.5 sm:text-sm'
       } ${variants[variant]} ${className}`}
       disabled={disabled || loading}
       {...props}

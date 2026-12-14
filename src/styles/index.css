@@ -22,7 +22,7 @@
   html { background: var(--canvas); }
   body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--canvas); }
   button, input, select, textarea { font: inherit; }
-  button { -webkit-tap-highlight-color: transparent; }
+  button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
   :focus-visible { outline: 2px solid #0284a8; outline-offset: 3px; }
   ::selection { color: #ffffff; background: #006184; }
 
@@ -41,9 +41,9 @@
   .panel-subtitle { @apply mt-1 text-sm leading-5 text-slate-500; }
   .section-title { @apply flex items-center gap-2 text-sm font-bold uppercase tracking-[0.08em] text-slate-700; }
   .section-title::before { content: ''; @apply h-4 w-1 rounded-full bg-[#007DA5]; }
-  .field { @apply min-h-10 w-full rounded-xl border border-[#D8E2E8] bg-white px-3 py-2 text-sm text-slate-700 shadow-[0_1px_2px_rgba(15,42,61,0.025)] placeholder:text-slate-400 hover:border-[#B5C7D2] focus:border-[#0086AC] focus:outline-none focus:ring-4 focus:ring-[#B0EEFC]/35; }
+  .field { @apply min-h-9 w-full rounded-lg border border-[#D8E2E8] bg-white px-2.5 py-1.5 text-sm text-slate-700 shadow-[0_1px_2px_rgba(15,42,61,0.025)] placeholder:text-slate-400 hover:border-[#B5C7D2] focus:border-[#0086AC] focus:outline-none focus:ring-4 focus:ring-[#B0EEFC]/35 sm:min-h-10 sm:rounded-xl sm:px-3 sm:py-2; }
   .filter-surface { @apply rounded-[1.15rem] border border-[#DDE6EC] bg-white/90 p-3 shadow-[0_8px_24px_rgba(15,42,61,0.045)] backdrop-blur-sm; }
-  .icon-button { @apply grid h-10 w-10 place-items-center rounded-xl border border-[#D8E2E8] bg-white text-slate-600 shadow-[0_1px_2px_rgba(15,42,61,0.03)] transition-all hover:-translate-y-px hover:border-[#AFC4CF] hover:bg-[#F4FAFC] hover:text-brand-dark; }
+  .icon-button { @apply grid h-9 w-9 place-items-center rounded-lg border border-[#D8E2E8] bg-white text-slate-600 shadow-[0_1px_2px_rgba(15,42,61,0.03)] transition-all hover:-translate-y-px hover:border-[#AFC4CF] hover:bg-[#F4FAFC] hover:text-brand-dark sm:h-10 sm:w-10 sm:rounded-xl; }
   select.field {
     appearance: none;
     padding-right: 2.25rem;
@@ -61,7 +61,14 @@
 .page-enter { animation: content-in 360ms ease-out both; }
 
 @media (max-width: 639px) {
-  header > div:first-child { flex-wrap: wrap; }
+  .page-title { font-size: 1.45rem; line-height: 1.12; }
+  .page-subtitle { margin-top: 0.2rem; font-size: 0.78rem; line-height: 1.15rem; }
+  .panel { border-radius: 0.75rem; }
+  .panel-header { padding: 0.7rem; }
+  .panel-title { font-size: 0.9rem; }
+  .panel-subtitle { font-size: 0.75rem; line-height: 1.05rem; }
+  .section-title { font-size: 0.75rem; }
+  .filter-surface { border-radius: 0.75rem; padding: 0.5rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

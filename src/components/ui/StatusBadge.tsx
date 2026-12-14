@@ -8,5 +8,5 @@ const styles: Record<MaintenanceStatus, string> = {
 };
 
 export function StatusBadge({ status }: { status: MaintenanceStatus }) {
-  return <span className={`before:content-[''] inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-bold ring-1 ring-inset before:h-1.5 before:w-1.5 before:rounded-full ${styles[status]}`}>{status}</span>;
+  return <span className={`before:content-[''] inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ring-inset before:h-1 before:w-1 before:rounded-full sm:gap-1.5 sm:px-2.5 sm:py-1 sm:text-[11px] sm:before:h-1.5 sm:before:w-1.5 ${styles[status]}`}>{status}</span>;
 }
