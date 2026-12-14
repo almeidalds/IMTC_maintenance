@@ -9,7 +9,7 @@
   "buildPath": "./dist",
   "buildEntryPoint": "index.html",
   "localAppUrl": "http://localhost:5173",
-  "logoPath": "Default",
+  "logoPath": "./dist/icon.igreja.png",
   "connectionReferences": {},
   "databaseReferences": {
     "default.cds": {
